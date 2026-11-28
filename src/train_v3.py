@@ -1,7 +1,8 @@
+
 from pathlib import Path
 import sys
+
 import numpy as np
-import pandas as pd
 
 import torch
 import torch.nn as nn
@@ -92,6 +93,9 @@ RANDOM_SEED = 42
 torch.manual_seed(RANDOM_SEED)
 np.random.seed(RANDOM_SEED)
 
+if torch.cuda.is_available():
+    torch.cuda.manual_seed_all(RANDOM_SEED)
+
 
 # ============================================================
 # DEVICE
@@ -156,7 +160,6 @@ def specificity_at_95_sensitivity(
             else 0.0
         )
 
-        # We need at least 95% sensitivity.
         if sensitivity >= 0.95:
 
             if specificity > best_specificity:
@@ -166,7 +169,7 @@ def specificity_at_95_sensitivity(
                 best_sensitivity = sensitivity
                 best_cm = cm
 
-    # Fallback if 95% sensitivity was impossible.
+    # Fallback if 95% sensitivity is impossible.
     if best_cm is None:
 
         best_specificity = 0.0
@@ -211,9 +214,7 @@ def run_epoch(
 
     training = optimizer is not None
 
-    model.train(
-        training
-    )
+    model.train(training)
 
     losses = []
 
@@ -225,24 +226,15 @@ def run_epoch(
         labels
     ) in enumerate(loader, start=1):
 
-        videos = videos.to(
-            DEVICE
-        )
-
-        labels = labels.to(
-            DEVICE
-        )
+        videos = videos.to(DEVICE)
+        labels = labels.to(DEVICE)
 
         if training:
             optimizer.zero_grad()
 
-        with torch.set_grad_enabled(
-            training
-        ):
+        with torch.set_grad_enabled(training):
 
-            outputs = model(
-                videos
-            )
+            outputs = model(videos)
 
             loss = criterion(
                 outputs,
@@ -257,12 +249,9 @@ def run_epoch(
             if training:
 
                 loss.backward()
-
                 optimizer.step()
 
-        losses.append(
-            loss.item()
-        )
+        losses.append(loss.item())
 
         all_labels.extend(
             labels.cpu().numpy()
@@ -276,8 +265,7 @@ def run_epoch(
 
         if (
             batch_index % 100 == 0
-            or
-            batch_index == len(loader)
+            or batch_index == len(loader)
         ):
 
             prefix = (
@@ -292,9 +280,7 @@ def run_epoch(
                 flush=True
             )
 
-    y_true = np.array(
-        all_labels
-    )
+    y_true = np.array(all_labels)
 
     probabilities = np.array(
         all_probabilities
@@ -357,49 +343,25 @@ def run_epoch(
 def main():
 
     print("=" * 70)
-    print(
-        "R3D-18 V3 GRID TRAINING"
-    )
+    print("R3D-18 V3 GRID TRAINING - ASPECT PRESERVING")
     print("=" * 70)
 
-    print(
-        f"\nWindow       : {WINDOW_SIZE}s"
-    )
+    print(f"\nWindow       : {WINDOW_SIZE}s")
+    print(f"Overlap      : {OVERLAP}%")
+    print(f"Frames       : {NUM_FRAMES}")
+    print(f"Image size   : {IMAGE_SIZE}x{IMAGE_SIZE}")
+    print(f"Batch size   : {BATCH_SIZE}")
+    print(f"Epochs       : {EPOCHS}")
+    print(f"Learning rate: {LEARNING_RATE}")
 
-    print(
-        f"Overlap      : {OVERLAP}%"
-    )
+    print("\nMain metric : Specificity @ 95% sensitivity")
 
-    print(
-        f"Frames       : {NUM_FRAMES}"
-    )
+    print(f"\nDevice: {DEVICE}")
 
-    print(
-        f"Image size   : {IMAGE_SIZE}x{IMAGE_SIZE}"
-    )
-
-    print(
-        f"Batch size   : {BATCH_SIZE}"
-    )
-
-    print(
-        f"Epochs       : {EPOCHS}"
-    )
-
-    print(
-        f"Learning rate: {LEARNING_RATE}"
-    )
-
-    print(
-        "\nMain metric : Specificity @ 95% sensitivity"
-    )
-
-    print(
-        f"\nSplit directory:\n{SPLIT_DIR}"
-    )
+    print(f"\nSplit directory:\n{SPLIT_DIR}")
 
     # --------------------------------------------------------
-    # Check split directory
+    # CHECK SPLIT DIRECTORY
     # --------------------------------------------------------
 
     if not SPLIT_DIR.exists():
@@ -412,15 +374,8 @@ def main():
             f"{int(WINDOW_SIZE)} {int(OVERLAP)}"
         )
 
-    train_csv = (
-        SPLIT_DIR
-        / "train.csv"
-    )
-
-    val_csv = (
-        SPLIT_DIR
-        / "validation.csv"
-    )
+    train_csv = SPLIT_DIR / "train.csv"
+    val_csv = SPLIT_DIR / "validation.csv"
 
     if not train_csv.exists():
 
@@ -435,24 +390,22 @@ def main():
         )
 
     # --------------------------------------------------------
-    # Dataset
+    # DATASET
     # --------------------------------------------------------
 
     train_dataset = VideoDataset(
-    train_csv,
-    num_frames=16,
-    image_size=112,
-    localize=True,
-    augment=True
-)
+        train_csv,
+        num_frames=NUM_FRAMES,
+        image_size=IMAGE_SIZE,
+        augment=True
+    )
 
     val_dataset = VideoDataset(
-    val_csv,
-    num_frames=16,
-    image_size=112,
-    localize=True,
-    augment=False
-)
+        val_csv,
+        num_frames=NUM_FRAMES,
+        image_size=IMAGE_SIZE,
+        augment=False
+    )
 
     print(
         f"\nLoaded {len(train_dataset)} "
@@ -464,13 +417,18 @@ def main():
         f"clips from validation.csv"
     )
 
+    if len(train_dataset) == 0 or len(val_dataset) == 0:
+
+        raise ValueError(
+            "Training or validation dataset is empty."
+        )
+
     # --------------------------------------------------------
-    # Class imbalance
+    # CLASS IMBALANCE
     # --------------------------------------------------------
 
     train_labels = (
-        train_dataset.data["label"]
-        .values
+        train_dataset.data["label"].values
     )
 
     negative_count = int(
@@ -481,21 +439,21 @@ def main():
         np.sum(train_labels == 1)
     )
 
-    total = (
-        negative_count
-        + positive_count
-    )
+    if negative_count == 0 or positive_count == 0:
+
+        raise ValueError(
+            "Training data must contain both positive "
+            "and negative samples."
+        )
+
+    total = negative_count + positive_count
 
     negative_weight = (
-        total
-        /
-        (2 * negative_count)
+        total / (2 * negative_count)
     )
 
     positive_weight = (
-        total
-        /
-        (2 * positive_count)
+        total / (2 * positive_count)
     )
 
     print("\n")
@@ -503,24 +461,14 @@ def main():
     print("CLASS IMBALANCE")
     print("=" * 70)
 
-    print(
-        f"Negative samples: {negative_count}"
-    )
+    print(f"Negative samples: {negative_count}")
+    print(f"Positive samples: {positive_count}")
 
-    print(
-        f"Positive samples: {positive_count}"
-    )
-
-    print(
-        f"Negative weight : {negative_weight:.4f}"
-    )
-
-    print(
-        f"Positive weight : {positive_weight:.4f}"
-    )
+    print(f"Negative weight : {negative_weight:.4f}")
+    print(f"Positive weight : {positive_weight:.4f}")
 
     # --------------------------------------------------------
-    # DataLoaders
+    # DATALOADERS
     # --------------------------------------------------------
 
     train_loader = DataLoader(
@@ -538,31 +486,25 @@ def main():
     )
 
     # --------------------------------------------------------
-    # Model
+    # MODEL
     # --------------------------------------------------------
 
-    print(
-        "\nCreating pretrained R3D-18..."
-    )
+    print("\nCreating pretrained R3D-18...")
 
     model = create_model(
         num_classes=2,
         freeze_backbone=False
     )
 
-    model = model.to(
-        DEVICE
-    )
+    model = model.to(DEVICE)
 
     # --------------------------------------------------------
-    # Partial fine-tuning
+    # PARTIAL FINE-TUNING
     # --------------------------------------------------------
 
     for param in model.parameters():
-
         param.requires_grad = False
 
-    # Train the deeper layers + classifier.
     trainable_keywords = [
         "layer3",
         "layer4",
@@ -594,18 +536,11 @@ def main():
     print("PARTIAL FINE-TUNING")
     print("=" * 70)
 
-    print(
-        f"Total parameters     : "
-        f"{total_params:,}"
-    )
-
-    print(
-        f"Trainable parameters : "
-        f"{trainable_params:,}"
-    )
+    print(f"Total parameters     : {total_params:,}")
+    print(f"Trainable parameters : {trainable_params:,}")
 
     # --------------------------------------------------------
-    # Loss
+    # LOSS
     # --------------------------------------------------------
 
     class_weights = torch.tensor(
@@ -630,40 +565,33 @@ def main():
     )
 
     # --------------------------------------------------------
-    # Checkpoint
+    # CHECKPOINT
     # --------------------------------------------------------
 
-
-
     checkpoint_path = (
-    CHECKPOINT_DIR
-    /
-    f"r3d18_v3_w{int(WINDOW_SIZE)}_"
-    f"o{int(OVERLAP)}_yolo_best.pth"
-)
+        CHECKPOINT_DIR
+        /
+        f"r3d18_v3_w{int(WINDOW_SIZE)}_"
+        f"o{int(OVERLAP)}_aspect_preserved_best.pth"
+    )
 
     best_specificity = -1.0
     best_epoch = 0
     best_threshold = 0.5
 
     # --------------------------------------------------------
-    # Training
+    # TRAINING
     # --------------------------------------------------------
 
-    for epoch in range(
-        1,
-        EPOCHS + 1
-    ):
+    for epoch in range(1, EPOCHS + 1):
 
         print("\n")
         print("=" * 70)
-        print(
-            f"EPOCH {epoch}/{EPOCHS}"
-        )
+        print(f"EPOCH {epoch}/{EPOCHS}")
         print("=" * 70)
 
         # ----------------------------------------------------
-        # Training
+        # TRAINING
         # ----------------------------------------------------
 
         train_results = run_epoch(
@@ -676,33 +604,14 @@ def main():
         print("\nTraining Results")
         print("-" * 45)
 
-        print(
-            f"Loss      : "
-            f"{train_results['loss']:.4f}"
-        )
-
-        print(
-            f"Precision : "
-            f"{train_results['precision']:.4f}"
-        )
-
-        print(
-            f"Recall    : "
-            f"{train_results['recall']:.4f}"
-        )
-
-        print(
-            f"F1        : "
-            f"{train_results['f1']:.4f}"
-        )
-
-        print(
-            f"PR-AUC    : "
-            f"{train_results['pr_auc']:.4f}"
-        )
+        print(f"Loss      : {train_results['loss']:.4f}")
+        print(f"Precision : {train_results['precision']:.4f}")
+        print(f"Recall    : {train_results['recall']:.4f}")
+        print(f"F1        : {train_results['f1']:.4f}")
+        print(f"PR-AUC    : {train_results['pr_auc']:.4f}")
 
         # ----------------------------------------------------
-        # Validation
+        # VALIDATION
         # ----------------------------------------------------
 
         val_results = run_epoch(
@@ -714,85 +623,43 @@ def main():
         print("\nValidation Results")
         print("-" * 45)
 
-        print(
-            f"Loss      : "
-            f"{val_results['loss']:.4f}"
-        )
-
-        print(
-            f"Precision : "
-            f"{val_results['precision']:.4f}"
-        )
-
-        print(
-            f"Recall    : "
-            f"{val_results['recall']:.4f}"
-        )
-
-        print(
-            f"F1        : "
-            f"{val_results['f1']:.4f}"
-        )
-
-        print(
-            f"PR-AUC    : "
-            f"{val_results['pr_auc']:.4f}"
-        )
-
-        print(
-            f"ROC-AUC   : "
-            f"{val_results['roc_auc']:.4f}"
-        )
+        print(f"Loss      : {val_results['loss']:.4f}")
+        print(f"Precision : {val_results['precision']:.4f}")
+        print(f"Recall    : {val_results['recall']:.4f}")
+        print(f"F1        : {val_results['f1']:.4f}")
+        print(f"PR-AUC    : {val_results['pr_auc']:.4f}")
+        print(f"ROC-AUC   : {val_results['roc_auc']:.4f}")
 
         # ----------------------------------------------------
-        # Specificity @ 95% sensitivity
+        # SPECIFICITY @ 95% SENSITIVITY
         # ----------------------------------------------------
 
-        specificity, threshold, sensitivity, cm = (
-            specificity_at_95_sensitivity(
-                val_results["labels"],
-                val_results["probabilities"]
-            )
+        (
+            specificity,
+            threshold,
+            sensitivity,
+            cm
+        ) = specificity_at_95_sensitivity(
+            val_results["labels"],
+            val_results["probabilities"]
         )
 
         tn, fp, fn, tp = cm.ravel()
 
-        print(
-            "\nSpecificity @ 95% Sensitivity"
-        )
-
+        print("\nSpecificity @ 95% Sensitivity")
         print("-" * 45)
 
-        print(
-            f"Threshold   : {threshold:.4f}"
-        )
+        print(f"Threshold   : {threshold:.4f}")
+        print(f"Sensitivity : {sensitivity:.4f}")
+        print(f"Specificity : {specificity:.4f}")
 
-        print(
-            f"Sensitivity : {sensitivity:.4f}"
-        )
-
-        print(
-            f"Specificity : {specificity:.4f}"
-        )
-
-        print(
-            f"TN          : {tn}"
-        )
-
-        print(
-            f"FP          : {fp}"
-        )
-
-        print(
-            f"FN          : {fn}"
-        )
-
-        print(
-            f"TP          : {tp}"
-        )
+        print(f"TN          : {tn}")
+        print(f"FP          : {fp}")
+        print(f"FN          : {fn}")
+        print(f"TP          : {tp}")
 
         # ----------------------------------------------------
-        # Save best model
+        # SAVE BEST MODEL
         # ----------------------------------------------------
 
         if specificity > best_specificity:
@@ -803,42 +670,31 @@ def main():
 
             torch.save(
                 {
-                    "model_state_dict":
-                        model.state_dict(),
+                    "model_state_dict": model.state_dict(),
 
-                    "window_size":
-                        WINDOW_SIZE,
+                    "window_size": WINDOW_SIZE,
 
-                    "overlap":
-                        OVERLAP,
+                    "overlap": OVERLAP,
 
-                    "threshold":
-                        threshold,
+                    "threshold": threshold,
 
-                    "specificity":
-                        specificity,
+                    "specificity": specificity,
 
-                    "sensitivity":
-                        sensitivity,
+                    "sensitivity": sensitivity,
 
-                    "epoch":
-                        epoch,
+                    "epoch": epoch,
                 },
                 checkpoint_path
             )
 
-            print(
-                "\nBEST MODEL SAVED"
-            )
+            print("\nBEST MODEL SAVED")
 
         else:
 
-            print(
-                "\nNo improvement."
-            )
+            print("\nNo improvement.")
 
     # --------------------------------------------------------
-    # Complete
+    # COMPLETE
     # --------------------------------------------------------
 
     print("\n")
@@ -846,17 +702,9 @@ def main():
     print("V3 GRID TRAINING COMPLETE")
     print("=" * 70)
 
-    print(
-        f"Window size: {WINDOW_SIZE}s"
-    )
-
-    print(
-        f"Overlap: {OVERLAP}%"
-    )
-
-    print(
-        f"Best epoch: {best_epoch}"
-    )
+    print(f"Window size: {WINDOW_SIZE}s")
+    print(f"Overlap: {OVERLAP}%")
+    print(f"Best epoch: {best_epoch}")
 
     print(
         "Best validation Specificity "
@@ -864,15 +712,9 @@ def main():
         f"{best_specificity:.4f}"
     )
 
-    print(
-        f"Selected threshold: "
-        f"{best_threshold:.4f}"
-    )
+    print(f"Selected threshold: {best_threshold:.4f}")
 
-    print(
-        f"\nCheckpoint:\n"
-        f"{checkpoint_path}"
-    )
+    print(f"\nCheckpoint:\n{checkpoint_path}")
 
 
 if __name__ == "__main__":
