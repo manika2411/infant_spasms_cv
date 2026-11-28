@@ -17,374 +17,176 @@ class VideoDataset(Dataset):
         image_size=112,
         augment=False
     ):
-
         self.csv_file = Path(csv_file)
+        self.data = pd.read_csv(self.csv_file)
 
         self.num_frames = num_frames
         self.image_size = image_size
         self.augment = augment
 
-        self.data = pd.read_csv(self.csv_file)
+        required_columns = {"video_path", "start", "end", "label"}
+        missing = required_columns - set(self.data.columns)
 
-        # Kinetics-pretrained R3D-18 normalization.
+        if missing:
+            raise ValueError(
+                f"Missing columns in {self.csv_file}: {missing}"
+            )
+
+        # Kinetics normalization values
         self.mean = np.array(
             [0.43216, 0.394666, 0.37645],
             dtype=np.float32
-        )
+        ).reshape(1, 1, 3)
 
         self.std = np.array(
             [0.22803, 0.22145, 0.216989],
             dtype=np.float32
-        )
+        ).reshape(1, 1, 3)
 
     def __len__(self):
-
         return len(self.data)
 
-    # ========================================================
-    # ASPECT-RATIO-PRESERVING RESIZING
-    # ========================================================
-
-    def _resize_with_padding(self, frame):
-
-        h, w = frame.shape[:2]
-
-        scale = min(
-            self.image_size / w,
-            self.image_size / h
-        )
-
-        new_w = max(
-            1,
-            int(round(w * scale))
-        )
-
-        new_h = max(
-            1,
-            int(round(h * scale))
-        )
-
-        frame = cv2.resize(
+    def _resize_frame(self, frame):
+        """
+        Directly resize the complete frame to image_size x image_size.
+        No cropping, padding, or aspect-ratio preservation.
+        """
+        return cv2.resize(
             frame,
-            (new_w, new_h),
-            interpolation=cv2.INTER_AREA
+            (self.image_size, self.image_size),
+            interpolation=cv2.INTER_LINEAR
         )
-
-        # Fill unused area with normalization mean color.
-        mean_color = (
-            self.mean * 255
-        ).astype(np.uint8)
-
-        canvas = np.empty(
-            (
-                self.image_size,
-                self.image_size,
-                3
-            ),
-            dtype=np.uint8
-        )
-
-        canvas[:] = mean_color
-
-        x_offset = (
-            self.image_size - new_w
-        ) // 2
-
-        y_offset = (
-            self.image_size - new_h
-        ) // 2
-
-        canvas[
-            y_offset:y_offset + new_h,
-            x_offset:x_offset + new_w
-        ] = frame
-
-        return canvas
-
-    # ========================================================
-    # CLIP-CONSISTENT AUGMENTATION
-    # ========================================================
 
     def _augment_clip(self, frames):
+        """
+        Apply consistent augmentation across all frames in a clip.
+        """
+        # Horizontal flip
+        if np.random.rand() < 0.5:
+            frames = [cv2.flip(frame, 1) for frame in frames]
 
-        size = self.image_size
+        # Brightness and contrast
+        if np.random.rand() < 0.5:
+            alpha = np.random.uniform(0.9, 1.1)
+            beta = np.random.uniform(-10, 10)
 
-        center = (
-            size / 2,
-            size / 2
-        )
+            augmented = []
 
-        angle = np.random.uniform(
-            -20,
-            20
-        )
+            for frame in frames:
+                frame = np.clip(
+                    alpha * frame.astype(np.float32) + beta,
+                    0,
+                    255
+                ).astype(np.uint8)
 
-        scale = np.random.uniform(
-            0.90,
-            1.10
-        )
+                augmented.append(frame)
 
-        tx = np.random.uniform(
-            -0.05,
-            0.05
-        ) * size
-
-        ty = np.random.uniform(
-            -0.05,
-            0.05
-        ) * size
-
-        matrix = cv2.getRotationMatrix2D(
-            center,
-            angle,
-            scale
-        )
-
-        matrix[0, 2] += tx
-        matrix[1, 2] += ty
-
-        mean_color = tuple(
-            int(x)
-            for x in (self.mean * 255)
-        )
-
-        augmented = []
-
-        for frame in frames:
-
-            transformed = cv2.warpAffine(
-                frame,
-                matrix,
-                (size, size),
-                flags=cv2.INTER_LINEAR,
-                borderMode=cv2.BORDER_CONSTANT,
-                borderValue=mean_color
-            )
-
-            augmented.append(transformed)
-
-        frames = augmented
-
-        # Same horizontal flip for the whole clip.
-        if np.random.random() < 0.5:
-
-            frames = [
-                cv2.flip(frame, 1)
-                for frame in frames
-            ]
-
-        # Same brightness and contrast for the whole clip.
-        alpha = np.random.uniform(
-            0.85,
-            1.15
-        )
-
-        beta = np.random.uniform(
-            -15,
-            15
-        )
-
-        frames = [
-            cv2.convertScaleAbs(
-                frame,
-                alpha=alpha,
-                beta=beta
-            )
-            for frame in frames
-        ]
+            frames = augmented
 
         return frames
 
-    # ========================================================
-    # READ VIDEO CLIP
-    # ========================================================
+    def _read_video_clip(self, video_path, start_time, end_time):
 
-    def _read_video_clip(
-        self,
-        video_path,
-        start_time,
-        end_time
-    ):
-
-        cap = cv2.VideoCapture(
-            str(video_path)
-        )
+        cap = cv2.VideoCapture(str(video_path))
 
         if not cap.isOpened():
+            raise RuntimeError(f"Could not open video: {video_path}")
 
-            raise RuntimeError(
-                f"Could not open video: {video_path}"
-            )
-
-        fps = cap.get(
-            cv2.CAP_PROP_FPS
-        )
-
-        total_frames = int(
-            cap.get(cv2.CAP_PROP_FRAME_COUNT)
-        )
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
         if fps <= 0 or total_frames <= 0:
-
             cap.release()
-
             raise RuntimeError(
-                f"Invalid video information: {video_path}"
+                f"Invalid video metadata: {video_path}"
             )
 
-        start_frame = max(
-            0,
-            int(start_time * fps)
-        )
-
+        start_frame = max(0, int(float(start_time) * fps))
         end_frame = min(
-            total_frames - 1,
-            int(end_time * fps)
+            total_frames,
+            int(float(end_time) * fps)
         )
 
         if end_frame <= start_frame:
-
             cap.release()
-
-            raise RuntimeError(
-                f"Invalid clip range: "
-                f"{start_time}-{end_time}"
+            raise ValueError(
+                f"Invalid clip boundaries for {video_path}: "
+                f"{start_time} - {end_time}"
             )
 
-        # Uniform temporal sampling.
+        # Uniformly sample the required number of frames
         frame_indices = np.linspace(
             start_frame,
-            end_frame,
+            end_frame - 1,
             self.num_frames
         ).astype(int)
 
         frames = []
 
         for frame_index in frame_indices:
-
-            cap.set(
-                cv2.CAP_PROP_POS_FRAMES,
-                int(frame_index)
-            )
-
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_index))
             success, frame = cap.read()
 
-            if success:
-                frames.append(frame)
-            else:
-                frames.append(None)
+            if not success or frame is None:
+                # Use the nearest valid frame if reading fails
+                if frames:
+                    frames.append(frames[-1].copy())
+                    continue
 
-        cap.release()
-
-        # Replace failed frames with nearest valid frame.
-        valid_indices = [
-            i
-            for i, frame in enumerate(frames)
-            if frame is not None
-        ]
-
-        if not valid_indices:
-
-            raise RuntimeError(
-                f"No frames could be decoded from {video_path}"
-            )
-
-        for i in range(len(frames)):
-
-            if frames[i] is None:
-
-                nearest = min(
-                    valid_indices,
-                    key=lambda x: abs(x - i)
+                cap.release()
+                raise RuntimeError(
+                    f"Could not read frame {frame_index} "
+                    f"from {video_path}"
                 )
 
-                frames[i] = frames[nearest].copy()
-
-        # ----------------------------------------------------
-        # BGR TO RGB
-        # ----------------------------------------------------
-
-        frames = [
-            cv2.cvtColor(
+            # OpenCV BGR -> RGB
+            frame = cv2.cvtColor(
                 frame,
                 cv2.COLOR_BGR2RGB
             )
-            for frame in frames
-        ]
 
-        # ----------------------------------------------------
-        # RESIZE WITH ASPECT RATIO PRESERVATION
-        # ----------------------------------------------------
+            # Direct resize to 112 x 112
+            frame = self._resize_frame(frame)
 
-        frames = [
-            self._resize_with_padding(frame)
-            for frame in frames
-        ]
+            frames.append(frame)
 
-        # ----------------------------------------------------
-        # OPTIONAL AUGMENTATION
-        # ----------------------------------------------------
+        cap.release()
 
-        if self.augment:
-
-            frames = self._augment_clip(
-                frames
+        if len(frames) != self.num_frames:
+            raise RuntimeError(
+                f"Expected {self.num_frames} frames, "
+                f"got {len(frames)} from {video_path}"
             )
 
-        # ----------------------------------------------------
-        # NORMALIZATION
-        # ----------------------------------------------------
+        if self.augment:
+            frames = self._augment_clip(frames)
 
-        normalized_frames = []
+        # Convert to float and scale to [0, 1]
+        frames = np.stack(frames).astype(np.float32) / 255.0
 
-        for frame in frames:
-
-            frame = frame.astype(
-                np.float32
-            ) / 255.0
-
-            frame = (
-                frame - self.mean
-            ) / self.std
-
-            normalized_frames.append(frame)
-
-        frames = np.stack(
-            normalized_frames
-        )
+        # Kinetics normalization
+        frames = (frames - self.mean) / self.std
 
         # [T, H, W, C] -> [C, T, H, W]
-        frames = np.transpose(
-            frames,
-            (3, 0, 1, 2)
-        )
+        frames = np.transpose(frames, (3, 0, 1, 2))
 
-        return torch.tensor(
-            frames,
-            dtype=torch.float32
+        return torch.from_numpy(
+            frames.astype(np.float32)
         )
-
-    # ========================================================
-    # DATASET ITEM
-    # ========================================================
 
     def __getitem__(self, index):
 
         row = self.data.iloc[index]
 
-        video_path = row["video_path"]
+        video_path = Path(str(row["video_path"]))
 
-        start_time = float(
-            row["start"]
-        )
+        # Support relative paths in CSV files
+        if not video_path.is_absolute():
+            video_path = self.csv_file.parent / video_path
 
-        end_time = float(
-            row["end"]
-        )
-
-        label = int(
-            row["label"]
-        )
+        start_time = float(row["start"])
+        end_time = float(row["end"])
+        label = int(row["label"])
 
         video = self._read_video_clip(
             video_path,
@@ -392,9 +194,4 @@ class VideoDataset(Dataset):
             end_time
         )
 
-        label = torch.tensor(
-            label,
-            dtype=torch.long
-        )
-
-        return video, label
+        return video, torch.tensor(label, dtype=torch.long)
