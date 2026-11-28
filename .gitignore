@@ -1,0 +1,43 @@
+
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# IDE settings
+.vscode/
+.idea/
+
+# Model checkpoints and weights
+checkpoints/
+*.pth
+*.pt
+
+# Raw and generated datasets
+dataset/raw/
+dataset/processed/
+dataset/preprocessing_audit/
+dataset/splits/
+dataset/splits_v2/
+dataset/splits_grid/
+
+# Generated results
+results/
+
+# Logs
+*.log
+runs/
+wandb/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Temporary files
+*.tmp
+*.bak
